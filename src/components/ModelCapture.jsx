@@ -9,13 +9,13 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { DracoLite } from "../lib/dracoLite.js";
 import {
   DRACO_PATH, FAR_DESKTOP, FOREST_DESKTOP, MODEL_URL, PANO_URL, RINGS, SECTORS, SUN, TEX_URL, WOOD_REPEAT,
-  blob, buildTrunk, dappled, dressHut, foliageTexture, makeFern, makeOak, makePine, makeShrub, makeTuft, rng, token,
+  blob, buildTrunk, makeDoor, poseDoor, dappled, dressHut, foliageTexture, makeFern, makeOak, makePine, makeShrub, makeTuft, rng, token,
 } from "./HardwareModel.jsx";
 import "../model-capture.css";
 
 /* Dev-only tool: the Hardware hut with the same pine, outline, light and shadows. Frames marked `scene` hang it from the
    Hardware trunk with the forest behind (laid out like in Hardware); the others are on a transparent background with only a
-   soft contact shadow. Texts are fixed English on purpose: this is not site content. */
+   soft cast shadow (none in the studio exploded frames). Texts are fixed English on purpose: this is not site content. */
 const W = 1600;
 const H = 1200;
 const S = 500; /* hut width in world units, so the shadow biases tuned in Hardware behave the same */
@@ -30,6 +30,9 @@ const FRAMES = [
   { id: "03", file: "03.webp", az: 90, el: 0, fit: "all", margin: 1.3, shows: "Pure right side profile" },
   { id: "04", file: "04.webp", az: 35, el: 28, fit: "all", margin: 1.3, shows: "Whole hut seen from above, doors and roof" },
   { id: "05", file: "05.webp", az: 18, el: -5, fit: "all", margin: 1.6, explode: true, scene: true, shows: "Hut on the trunk, both feeders pulled apart sideways, forest behind" },
+  /* studio: full explosion (doors open, feeders sideways, cover up, PCB + base up, battery slot down), no scene, 3-point light, PNG with alpha */
+  { id: "exploded-opaque", file: "exploded-opaque.png", az: 34, el: 24, fit: "all", margin: 1.12, studio: true, lid: 1, png: true, w: 3200, h: 2400, shows: "Exploded render, studio light, opaque hardware cover, transparent PNG" },
+  { id: "exploded-clear", file: "exploded-clear.png", az: 34, el: 24, fit: "all", margin: 1.12, studio: true, lid: 0.12, png: true, w: 3200, h: 2400, shows: "Exploded render, studio light, hardware cover at 12% opacity, transparent PNG" },
 ];
 
 const VU = 1430; /* virtual stage width of the forest layout (Hardware: the hut is about 35% of the stage) */
@@ -85,12 +88,14 @@ export default function ModelCapture() {
     const fill = new DirectionalLight(token("--paper"), 0.2);
     fill.position.set(3, 1, 2);
     scene.add(fill);
+    const rim = new DirectionalLight(token("--linen"), 0); /* studio back light: only on in the exploded frames */
+    scene.add(rim);
     const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 40000);
     const holder = new Group();
     scene.add(holder);
     let modelOk = false;
     let texOk = false;
-    const settle = () => { if (!dead && modelOk && texOk) { setStatus("Ready. Each button renders that framing and downloads a WebP."); setReady(true); } };
+    const settle = () => { if (!dead && modelOk && texOk) { setStatus("Ready. Each button renders that framing and downloads a WebP (exploded renders: PNG with alpha)."); setReady(true); } };
     const manager = new LoadingManager(() => { texOk = true; settle(); });
     const texLoader = new TextureLoader(manager);
     const owned = [];
@@ -396,6 +401,8 @@ export default function ModelCapture() {
     };
 
     let loaded = null;
+    let studio = null; /* { box, push(t), lidMeshes }: the full studio explosion */
+    let lidMat = null;
     let exploded = null; /* { box, items: [{ obj, base, off }] }: the Hardware explosion (feeders 0.6 hut widths left and right) */
     let draco = null;
     let groundRef = null;
@@ -417,6 +424,10 @@ export default function ModelCapture() {
       holder.scale.setScalar(S / size.x);
       holder.updateMatrixWorld(true);
       dressHut(model, size, { plastic, woodMat, edgeMat });
+      /* doors closed, as at rest in Hardware (also in the explode frame) */
+      const doorRecs = ["Sólido373-1", "Sólido528-1"].map((n) => { const o = model.getObjectByName(n); return o ? makeDoor(o, n) : null; }).filter(Boolean);
+      doorRecs.forEach((d) => poseDoor(d));
+      holder.updateMatrixWorld(true);
       const box = new Box3().setFromObject(holder);
       const R = box.getSize(new Vector3()).length() * 0.7;
       key.position.copy(SUN).multiplyScalar(R * 2);
@@ -449,7 +460,7 @@ export default function ModelCapture() {
       ground.receiveShadow = true;
       scene.add(ground);
       groundRef = ground;
-      const fd = ["Comedero_1-1", "Comedero_2-1"].map((n) => model.getObjectByName(n));
+      const fd = ["Sólido517-1", "Sólido361-1"].map((n) => model.getObjectByName(n));
       if (fd[0] && fd[1]) {
         const cx = fd.map((f) => new Box3().setFromObject(f).getCenter(new Vector3()).x);
         const [li, ri] = cx[0] <= cx[1] ? [0, 1] : [1, 0];
@@ -459,6 +470,45 @@ export default function ModelCapture() {
         const eb = new Box3().setFromObject(holder);
         push(0);
         exploded = { box: eb, push };
+      }
+      /* Studio explosion: body and doors stay (doors only open, as in Hardware), feeders sideways, cover up, PCB + hardware base
+         (Sólido362-1 + Ensamblaje-hw-final) up as one block below the cover, battery slot (Sólido360-1) down. */
+      const lidNode = model.getObjectByName("Tapa_HW-1");
+      const baseNode = model.getObjectByName("Sólido362-1");
+      const pcbNode = model.getObjectByName("Ensamblaje-hw-final");
+      const batNode = model.getObjectByName("Sólido360-1");
+      if (exploded && lidNode && baseNode && pcbNode && batNode && doorRecs.length === 2) {
+        lidMat = dappled(woodMat.clone(), fgDap, 0.5, "std"); /* own clone, so the web's pine is never made transparent */
+        const lidMeshes = [];
+        lidNode.traverse((m) => { if (m.isMesh && m.name !== "seeds") lidMeshes.push({ m, cast: m.castShadow }); });
+        const W0 = size.x;
+        /* Servo arms and Sólido506/308 form a rigid group with the PCB and base: the exact same offset, so their relative
+           pose is the assembled one. The door mechanisms (mecanismo_puerta*, the S-shaped piece) move with them; the doors stay.
+           Matched by name. */
+        const lift = new Vector3(0, W0 * 0.17, 0);
+        const mech = ["servo_brazo1-1", "servo_brazo2-1", "Sólido506-1", "Sólido308-1", "mecanismo_puerta1-1", "mecanismo_puerta2-1"]
+          .map((n) => model.getObjectByName(n)).filter(Boolean)
+          .map((obj) => ({ obj, off: lift.clone() }));
+        const moves = [
+          ...["Sólido517-1", "Sólido361-1"].map((n) => model.getObjectByName(n)).map((o) => ({ obj: o, off: new Vector3() })),
+          { obj: lidNode, off: new Vector3(0, W0 * 0.62, 0) }, /* clears the PCB components, which rise into the cover's interior volume */
+          { obj: baseNode, off: lift.clone() },
+          { obj: pcbNode, off: lift.clone() },
+          { obj: batNode, off: new Vector3(0, -W0 * 0.3, 0) },
+          ...mech,
+        ].map((it) => ({ ...it, base: it.obj.position.clone() }));
+        const sideX = moves.slice(0, 2).map((it) => new Box3().setFromObject(it.obj).getCenter(new Vector3()).x);
+        moves[0].off.x = (sideX[0] <= sideX[1] ? -1 : 1) * W0 * 0.6;
+        moves[1].off.x = -moves[0].off.x;
+        const push = (t) => {
+          moves.forEach((it) => it.obj.position.copy(it.base).addScaledVector(it.off, t));
+          doorRecs.forEach((d) => poseDoor(d, t));
+          holder.updateMatrixWorld(true);
+        };
+        push(1);
+        const sbox = new Box3().setFromObject(holder);
+        push(0);
+        studio = { box: sbox, push, lidMeshes };
       }
       /* trunk and brackets are added last: the framing boxes above must not include the 14-hut-high trunk */
       const lb = bb.clone().translate(bb.getCenter(new Vector3()).negate());
@@ -474,12 +524,44 @@ export default function ModelCapture() {
     out.height = H;
     const ctx = out.getContext("2d");
     const capture = (f) => new Promise((resolve) => {
+      const st = f.studio && studio;
+      if (f.studio && !st) { resolve(null); return; }
+      const cw = f.w ?? W;
+      const ch = f.h ?? H;
+      renderer.setSize(cw, ch, false);
+      out.width = cw;
+      out.height = ch;
       const ex = f.explode && exploded;
       const sc = !!f.scene && !!hanging;
       ex?.push(1);
+      key.target.position.set(0, 0, 0); /* studio frames re-aim it at the exploded box centre */
+      key.target.updateMatrixWorld();
+      if (groundRef) groundRef.material.color.copy(token("--ink"));
       fadeU.value.copy(fadeBase).multiplyScalar(f.fade ?? 1); /* tighter shadow falloff for tight framings */
-      const target = ex ? ex.box : loaded;
+      const target = st ? st.box : ex ? ex.box : loaded;
       frame(f, target);
+      const saved = [];
+      if (st) {
+        /* exploded pose, cover material (opaque or see-through), three-point light, no shadow */
+        st.push(1);
+        lidMat.opacity = f.lid;
+        lidMat.transparent = f.lid < 1;
+        lidMat.depthWrite = f.lid >= 1;
+        lidMat.needsUpdate = true;
+        st.lidMeshes.forEach((l) => { l.m.material = lidMat; l.m.castShadow = false; });
+        const sz = st.box.getSize(new Vector3());
+        const cc = st.box.getCenter(new Vector3());
+        /* no shadow at all in the studio frames: no cast shadow and the catcher is hidden */
+        key.castShadow = false;
+        if (groundRef) groundRef.visible = false;
+        const R2 = sz.length() * 0.7;
+        saved.push(key.color.clone(), key.intensity, fill.color.clone(), fill.intensity, fill.position.clone());
+        const a0 = rad(f.az);
+        const at = (dAz, el) => new Vector3(Math.sin(a0 + rad(dAz)) * Math.cos(rad(el)), Math.sin(rad(el)), Math.cos(a0 + rad(dAz)) * Math.cos(rad(el)));
+        key.color.copy(token("--paper")); key.intensity = 3; key.position.copy(at(-40, 48)).multiplyScalar(R2 * 2).add(cc);
+        fill.color.copy(token("--sky-soft")); fill.intensity = 0.9; fill.position.copy(at(55, 14)).multiplyScalar(R2 * 2);
+        rim.color.copy(token("--linen")); rim.intensity = 2.4; rim.position.copy(at(165, 38)).multiplyScalar(R2 * 2);
+      }
       if (sc) {
         /* forest first with its near plane on the hut plane (nothing of it can stand in front of the hut), then the hut over it */
         const env2 = (panoEnv ?? env).texture;
@@ -509,10 +591,22 @@ export default function ModelCapture() {
       } else {
         renderer.render(scene, camera);
       }
-      ctx.clearRect(0, 0, W, H); /* keep alpha: no fill */
+      ctx.clearRect(0, 0, cw, ch); /* keep alpha: no fill */
       ctx.drawImage(canvas, 0, 0); /* same task as render(): the drawing buffer is still valid */
       ex?.push(0);
-      out.toBlob(resolve, "image/webp", 0.92);
+      if (st) {
+        st.push(0);
+        st.lidMeshes.forEach((l) => { l.m.material = woodMat; l.m.castShadow = l.cast; });
+        const [kc, ki, fc, fi, fp] = saved;
+        key.color.copy(kc); key.intensity = ki; fill.color.copy(fc); fill.intensity = fi; fill.position.copy(fp);
+        rim.intensity = 0;
+        key.castShadow = true;
+        if (groundRef) groundRef.visible = true;
+        const R0 = loaded.getSize(new Vector3()).length() * 0.7;
+        key.position.copy(SUN).multiplyScalar(R0 * 2);
+      }
+      if (f.png) out.toBlob(resolve, "image/png");
+      else out.toBlob(resolve, "image/webp", 0.92);
     });
     apiRef.current = { capture };
 
@@ -542,6 +636,7 @@ export default function ModelCapture() {
       env.dispose();
       pmrem.dispose();
       owned.forEach((t) => t.dispose());
+      lidMat?.dispose();
       plastic.dispose();
       woodMat.dispose();
       edgeMat.dispose();
@@ -572,8 +667,10 @@ export default function ModelCapture() {
               className="model-capture__btn"
               disabled={!ready}
               onClick={async () => {
+                setStatus(`Rendering ${f.file}...`);
                 const blob = await apiRef.current?.capture?.(f);
-                if (!blob || blob.type !== "image/webp") return setStatus("This browser cannot encode WebP (it returned another format). Nothing was downloaded; use a Chromium or Firefox build.");
+                if (!blob) return setStatus(`Could not render ${f.file}.`);
+                if (blob.type !== (f.png ? "image/png" : "image/webp")) return setStatus("This browser cannot encode WebP (it returned another format). Nothing was downloaded; use a Chromium or Firefox build.");
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement("a");
                 a.href = url;

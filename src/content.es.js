@@ -271,6 +271,8 @@ export default {
       orWriteTo: "O escríbenos directamente a",
       required: "Campo obligatorio",
       invalidEmail: "Correo no válido",
+      counter: "{used} / {max} caracteres",
+      tooLong: "Tu mensaje es demasiado largo para abrirlo en tu cliente de correo. Acórtalo o escríbenos directamente a la dirección de abajo.",
     },
   },
   roadmap: {

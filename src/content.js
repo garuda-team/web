@@ -23,7 +23,7 @@ const siteEn = {
     address: ["[Address line 1]", "[Address line 2]", "[Postcode and city]"],
   },
   // While true, empty photo slots show where to put your photos.
-  showPhotoHints: true,
+  showPhotoHints: false,
   year: 2026,
 };
 
@@ -312,6 +312,10 @@ const uiEn = {
     orWriteTo: "Or write to us directly at",
     required: "Required field",
     invalidEmail: "Invalid email",
+    counter: "{used} / {max} characters",
+    // Prefix before the sender's name at the end of the mailto body.
+    signaturePrefix: "— ",
+    tooLong: "Your message is too long to open in your mail client. Please shorten it or write to us directly at the address below.",
   },
 };
 

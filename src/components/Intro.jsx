@@ -1,6 +1,7 @@
 import { brand, ui } from "../content.js";
 import { Reveal, SplitWords } from "./Reveal.jsx";
 import { inV2Folder } from "../lib/photos.js";
+import { isHiddenPending } from "../lib/text.jsx";
 
 /* The title image (feeder cabinet) lives in src/photos/home/home_title/ (PNG with transparent background; the first image is used). */
 const heroPhoto = () => inV2Folder("home/home_title").find((x) => x.type === "image");
@@ -19,7 +20,7 @@ export default function Intro() {
         <Reveal as="figure" className="intro__photo" gate delay={700} y={30}>
           {photo ? (
             <img src={photo.url} alt={ui.intro.photoAlt} />
-          ) : (
+          ) : isHiddenPending(ui.intro.photoMissing) ? null : (
             <div className="intro__slot" role="img" aria-label={ui.intro.photoMissing}>
               <span>{ui.intro.photoMissing}</span>
             </div>

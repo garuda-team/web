@@ -75,3 +75,20 @@ claude_tareas/
 
 # Source assets (original SolidWorks GLB, source PNGs); never published
 assets-src/
+assets-src/models/
+
+# 3D models: ignore every GLB/glTF except the Draco model the site loads
+*.glb
+*.gltf
+!/public/models/ensamblaje-caseta-draco.glb
+
+# Draco decoder: keep only the wasm wrapper and wasm binary fetched by src/lib/dracoLite.js
+/public/draco/*
+!/public/draco/gltf/
+/public/draco/gltf/*
+!/public/draco/gltf/draco_wasm_wrapper.js
+!/public/draco/gltf/draco_decoder.wasm
+/public/draco/gltf/draco_decoder.js
+
+# Generated renders (local only)
+/renders/

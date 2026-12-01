@@ -1,32 +1,86 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GhostWord, SplitWords } from "./Reveal.jsx";
 import { ghosts, site, ui } from "../content.js";
 
 const c = ui.contact;
 
+const LIMITS = { name: 60, email: 80, message: 800 };
+const MAX_MAILTO = 2000;
+
 const isEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+
+// Lone surrogates make encodeURIComponent throw; swap them for U+FFFD.
+const wellFormed = (v) =>
+  v.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (m) => (m.length === 2 ? m : "\uFFFD"));
+
+const buildHref = ({ name, email, message }) =>
+  `mailto:${site.contactEmail}?subject=${encodeURIComponent(c.subject)}&body=${encodeURIComponent(
+    wellFormed(`${message}\n\n${c.signaturePrefix}${name.trim()} <${email.trim()}>`)
+  )}`;
+
+const FIELD_ORDER = ["name", "email", "message"];
 
 export default function Contact() {
   const [form, setForm] = useState({ name: "", email: "", message: "" });
   const [errors, setErrors] = useState({});
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState(null);
 
-  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const warnTimer = useRef(null);
+  const formRef = useRef(null);
+  const focusPending = useRef(false);
+
+  // The encoded mailto can outgrow the limit before the character counter does.
+  const over = buildHref(form).length > MAX_MAILTO;
+  const shown = status ?? (over ? { text: c.tooLong, warn: true } : null);
+
+  const clearWarnTimer = () => {
+    if (warnTimer.current !== null) {
+      clearTimeout(warnTimer.current);
+      warnTimer.current = null;
+    }
+  };
+
+  useEffect(() => clearWarnTimer, []);
+
+  // Focus after commit so the error text and aria-describedby are in place.
+  useEffect(() => {
+    if (!focusPending.current) return;
+    focusPending.current = false;
+    const first = FIELD_ORDER.find((k) => errors[k]);
+    if (first) formRef.current?.elements.namedItem(first)?.focus();
+  }, [errors]);
+
+  const set = (k) => (e) => {
+    clearWarnTimer();
+    setForm({ ...form, [k]: e.target.value });
+    setStatus(null);
+  };
 
   const onSubmit = (e) => {
     e.preventDefault();
+    clearWarnTimer();
     const errs = {};
     if (!form.name.trim()) errs.name = c.required;
     if (!form.email.trim()) errs.email = c.required;
     else if (!isEmail(form.email.trim())) errs.email = c.invalidEmail;
     if (!form.message.trim()) errs.message = c.required;
     setErrors(errs);
-    if (Object.keys(errs).length) return;
+    if (Object.keys(errs).length) {
+      focusPending.current = true;
+      return;
+    }
 
-    const body = `${form.message}\n\n— ${form.name} <${form.email}>`;
-    const href = `mailto:${site.contactEmail}?subject=${encodeURIComponent(c.subject)}&body=${encodeURIComponent(body)}`;
-    setStatus(c.sending);
-    window.location.href = href;
+    if (over) {
+      // Empty first, then set on a later tick, so the live region re-announces.
+      setStatus({ text: "", warn: true });
+      warnTimer.current = setTimeout(() => {
+        warnTimer.current = null;
+        setStatus({ text: c.tooLong, warn: true });
+      }, 50);
+      return;
+    }
+    setStatus({ text: c.sending, warn: false });
+    window.location.href = buildHref(form);
   };
 
   return (
@@ -38,13 +92,14 @@ export default function Contact() {
           <p className="contact__lead">{c.lead}</p>
         </div>
 
-        <form className="contact__form" onSubmit={onSubmit} noValidate>
+        <form ref={formRef} className="contact__form" onSubmit={onSubmit} noValidate>
           <div className="contact__row">
             <label className="contact__field">
               <span className="contact__label">{c.name}</span>
               <input
                 type="text"
                 name="name"
+                maxLength={LIMITS.name}
                 autoComplete="name"
                 placeholder={c.namePlaceholder}
                 value={form.name}
@@ -59,6 +114,7 @@ export default function Contact() {
               <input
                 type="email"
                 name="email"
+                maxLength={LIMITS.email}
                 autoComplete="email"
                 placeholder={c.emailPlaceholder}
                 value={form.email}
@@ -69,22 +125,32 @@ export default function Contact() {
             </label>
           </div>
 
-          <label className="contact__field">
-            <span className="contact__label">{c.message}</span>
+          <div className="contact__field">
+            <label htmlFor="contact-message">
+              <span className="contact__label">{c.message}</span>
+            </label>
             <textarea
+              id="contact-message"
               name="message"
               rows={5}
+              maxLength={LIMITS.message}
+              aria-describedby={["contact-counter", errors.message && "contact-message-error", over && "contact-status"].filter(Boolean).join(" ")}
               placeholder={c.messagePlaceholder}
               value={form.message}
               onChange={set("message")}
-              aria-invalid={errors.message ? "true" : undefined}
+              aria-invalid={errors.message || over ? "true" : undefined}
             />
-            {errors.message ? <span className="contact__error">{errors.message}</span> : null}
-          </label>
+            <span id="contact-counter" className="contact__counter">
+              {c.counter.replace("{used}", form.message.length).replace("{max}", LIMITS.message)}
+            </span>
+            {errors.message ? <span id="contact-message-error" className="contact__error">{errors.message}</span> : null}
+          </div>
 
           <div className="contact__actions">
             <button type="submit" className="contact__send">{c.send}</button>
-            {status ? <span className="contact__status" role="status">{status}</span> : null}
+            <span className={`contact__status${shown?.warn ? " contact__status--warn" : ""}`} id="contact-status" role="status">
+              {shown ? shown.text : ""}
+            </span>
           </div>
 
           <p className="contact__fallback">

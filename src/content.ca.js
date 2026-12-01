@@ -276,6 +276,8 @@ export default {
       orWriteTo: "O escriu-nos directament a",
       required: "Camp obligatori",
       invalidEmail: "Correu no vàlid",
+      counter: "{used} / {max} caràcters",
+      tooLong: "El teu missatge és massa llarg per obrir-lo al teu client de correu. Escurça'l o escriu-nos directament a l'adreça de sota.",
     },
   },
   roadmap: {

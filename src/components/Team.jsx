@@ -1,7 +1,7 @@
 import { GhostWord, SplitWords } from "./Reveal.jsx";
-import { ghosts, team, ui } from "../content.js";
+import { ghosts, site, team, ui } from "../content.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Rich, fill, plain } from "../lib/text.jsx";
+import { Rich, fill, isHiddenPending, plain } from "../lib/text.jsx";
 import { startingWithV2 } from "../lib/photos.js";
 import { Glyph } from "./Glyphs.jsx";
 import { BrandMark } from "./Nav.jsx";
@@ -106,7 +106,7 @@ export function TeamMembers({ nameTag: Name = "h3" }) {
             return (
               <div key={i} className="person" data-state={isOpen ? "open" : other ? "away" : undefined} inert={other} style={other && rects.current[i] ? rects.current[i] : undefined}>
                 <button type="button" className="person__photo" ref={(el) => (openers.current[i] = el)} aria-label={fill(t.more, { name: plain(m.name) })} aria-expanded={isOpen} aria-controls={isOpen ? `team-panel-${i + 1}` : undefined} aria-hidden={isOpen ? "true" : undefined} tabIndex={isOpen ? -1 : undefined} onClick={() => show(i)}>
-                  {photo ? <img src={photo.url} alt="" loading="lazy" decoding="async" /> : <span className="person__hint">{fill(t.photoHint, { n: i + 1, ext: t.hintExt })}</span>}
+                  {photo ? <img src={photo.url} alt="" loading="lazy" decoding="async" /> : site.showPhotoHints && !isHiddenPending(t.photoHint) ? <span className="person__hint">{fill(t.photoHint, { n: i + 1, ext: t.hintExt })}</span> : <Glyph name="person" size={72} />}
                 </button>
                 <Name className="person__name" aria-hidden={isOpen ? "true" : undefined}>
                   <Rich text={m.name} />

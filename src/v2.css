@@ -1256,6 +1256,15 @@ body {
   color: color-mix(in srgb, var(--fg) 70%, transparent);
 }
 
+.contact__status--warn {
+  color: var(--error);
+}
+
+.contact__counter {
+  font-size: var(--t-xs);
+  color: color-mix(in srgb, var(--fg) 70%, transparent);
+}
+
 .contact__fallback {
   margin: 0.25rem 0 0;
   font-size: var(--t-sm);
@@ -1703,7 +1712,7 @@ body {
 
 .hardware3d__track {
   position: relative;
-  height: 880vh; /* 100vh of free-rotation lead (HardwareModel LEAD_VH) + the 680vh path */
+  height: 982vh; /* 100vh of free-rotation lead (HardwareModel LEAD_VH) + the 680vh path + 102vh focus stretch (HOLD_Q = 0.15) */
 }
 
 .hardware3d--static .hardware3d__track,

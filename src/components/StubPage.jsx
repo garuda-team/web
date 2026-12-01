@@ -1,5 +1,5 @@
 import { ghosts, ui } from "../content.js";
-import { Rich } from "../lib/text.jsx";
+import { Rich, visible } from "../lib/text.jsx";
 import { GhostWord, SplitWords } from "./Reveal.jsx";
 import { TeamMembers } from "./Team.jsx";
 import SoftwareDiagram from "./SoftwareDiagram.jsx";
@@ -11,7 +11,9 @@ function ghostFor(page, fallback) {
 }
 
 export default function StubPage({ page }) {
-  const { title, lead, text, sections, sponsorsTitle } = ui.stubPages[page];
+  const { title, sections, sponsorsTitle } = ui.stubPages[page];
+  const lead = visible(ui.stubPages[page].lead);
+  const text = visible(ui.stubPages[page].text);
   const id = `page-${page}`;
   const ghost = ghostFor(page, title);
   return (

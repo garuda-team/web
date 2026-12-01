@@ -11,6 +11,7 @@ const PLACEHOLDER = /(\[[^\]]+\])/g;
 export function Rich({ text }) {
   if (typeof text !== "string") return text ?? null;
   if (!text.includes("[")) return text;
+  if (import.meta.env.PROD) return text.replace(PLACEHOLDER, "").trim() || null;
   return text.split(PLACEHOLDER).map((part, i) =>
     part.length > 2 && part.startsWith("[") && part.endsWith("]") ? (
       <span key={i} className="ph" title={ui.placeholderHint}>
@@ -24,6 +25,12 @@ export function Rich({ text }) {
 
 
 export const hasPlaceholder = (s) => typeof s === "string" && /\[[^\]]+\]/.test(s);
+
+/** Pending-data text is hidden in production builds (shown in dev). */
+export const isHiddenPending = (s) => import.meta.env.PROD && hasPlaceholder(s);
+
+/** The text, or null when it is pending data hidden in production. */
+export const visible = (s) => (isHiddenPending(s) ? null : s);
 
 /** Text without brackets, for places that cannot show styling (titles, alt text). */
 export const plain = (s) => (typeof s === "string" ? s.replace(/\[([^\]]*)\]/g, "$1") : "");

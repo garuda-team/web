@@ -30,7 +30,33 @@ const SEED_BUDGET_MS = 4; /* per-frame time for probing the feeder cavities */
 const CAM_DIST = 20000; /* camera distance to the origin; fog is measured from the camera */
 export const TRUNK_R = 0.62; /* trunk radius, in hut widths: clearly wider than the hut, as in the reference photos */
 const HINGE_R = 0.0025; /* model units: radius of the hinge barrel that runs along the top edge of each door */
-const DOOR_OPEN = 1.25; /* rad: how far a door swings up and into the hut around that barrel */
+const DOOR_OPEN = -0.69; /* rad: negative = swings inward (~40 deg) around its hinge, back to the CAD pose */
+const DOOR_CLOSED = -0.69; /* rad about local X: leaves the plate vertical, over the front opening */
+/* model units, parent space, per door node (each has its own ~1 degree of rest rotation): slides the vertical plate into
+   its opening (y 0.08-0.185 of the frame, plate edges within 1 mm) and flush with the front face (z = 0.075 of the frame) */
+const DOOR_SHIFT = { "Sólido373-1": [0, -0.0087, -0.0172], "Sólido528-1": [0, -0.0086, -0.0168] };
+const X_AXIS = new Vector3(1, 0, 0);
+const qDoor = new Quaternion();
+const vDoorA = new Vector3();
+const vDoorB = new Vector3();
+/* A door record: the node, its rest transform and the hinge (top edge, in the node's scaled local frame). */
+export const makeDoor = (obj, key) => {
+  const gm = obj.isMesh ? obj : obj.children.find((c) => c.isMesh);
+  gm.geometry.computeBoundingBox();
+  const gb = gm.geometry.boundingBox;
+  const pivot = new Vector3(0, gb.max.y - HINGE_R, gb.max.z - HINGE_R).multiply(obj.scale);
+  const shift = new Vector3(...(DOOR_SHIFT[obj.name] ?? [0, -0.0086, -0.017]));
+  return { key, obj, p0: obj.position.clone(), q0: obj.quaternion.clone(), pivot, shift, t: 0 };
+};
+/* Poses a door: t = 0 closed (vertical, in the opening), t = 1 open (swung inward around the shifted hinge). */
+export const poseDoor = (d, t = 0) => {
+  d.obj.quaternion.copy(d.q0).multiply(qDoor.setFromAxisAngle(X_AXIS, DOOR_CLOSED - DOOR_OPEN * t));
+  /* the hinge barrel stays where it is */
+  d.obj.position.copy(d.p0)
+    .add(vDoorA.copy(d.pivot).applyQuaternion(d.q0))
+    .sub(vDoorB.copy(d.pivot).applyQuaternion(d.obj.quaternion))
+    .add(d.shift);
+};
 const CLICK_SLOP = 6; /* px: a press that moves further is an OrbitControls drag, not a click */
 const CLICK_MS = 600;
 
@@ -403,15 +429,26 @@ const TITLE_OUT = 0.2; /* from here the title has faded (0.3s) and the rotation 
 const FREE_END = 0.97; /* path progress where free rotation comes back at the end; in between the camera follows its path */
 const RETURN_RATE = 6; /* 1/s: how fast the camera eases back to the path after a free rotation */
 const EASE_RATE = 8; /* 1/s: highlight and feeder explosion easing */
+/* Focus stretch: right after note 1 (4G) and before note 2 (AI) the scroll keeps the path still for HOLD_Q of it (the track is
+   that much taller) while the camera closes in on the inside of the top; only the cover turns transparent. No note, no highlight. */
+const HOLD_AT = STEP0 + STEP; /* path progress where the note-1 piece ends */
+const HOLD_Q = 0.15; /* extra scroll, as a fraction of the path (see .hardware3d__track height) */
+const HOLD_ZOOM = 2.2; /* extra magnification on the top interior */
+const HOLD_ZOOM_NARROW = 1.5; /* phones: the whole top stays in frame with a margin */
+const HOLD_ELEV = 1.1; /* rad: the camera rises to look down through the cover */
+const HOLD_OPACITY = 0.12; /* cover opacity at the deepest point */
 const start = (i) => STEP0 + i * STEP;
 const lateAt = (j) => LATE_START + j * LATE_STEP;
 
 /* Node name (GLTFLoader sanitises spaces and brackets, so match by prefix) -> material kind. */
 const KINDS = [
-  ["main_body", "wood"], ["Puerta_1", "wood"], ["Puerta_2", "wood"], ["Palo_pajaro", "wood"],
-  ["Comedero_1", "wood"], ["Comedero_2", "wood"], ["Slot_bateria", "plastic"],
-  ["Refrentado", "wood"],
+  ["Sólido281-1", "wood"], ["Sólido373-1", "wood"], ["Sólido528-1", "wood"], ["Sólido301-1", "wood"],
+  ["Sólido517-1", "wood"], ["Sólido361-1", "wood"], ["Sólido360-1", "plastic"],
+  ["Sólido362-1", "wood"], ["Tapa_HW-1", "wood"],
+  ["mecanismo_puerta1-1", "plastic"], ["mecanismo_puerta2-1", "plastic"], ["servo_brazo1-1", "plastic"], ["servo_brazo2-1", "plastic"],
+  ["Sólido506-1", "plastic"], ["Sólido308-1", "plastic"], ["caseta_inteligente-pcb", "plastic"],
 ];
+const ROOF_NODES = ["Sólido362-1", "Tapa_HW-1"]; /* thin plate + cover */
 const kindOf = (o) => {
   for (let n = o; n; n = n.parent) {
     const k = KINDS.find(([name]) => n.name.startsWith(name));
@@ -683,6 +720,8 @@ export default function HardwareModel({ trackRef, boxRef, bgRef, reduced, onRead
     const extBox = new Box3(); /* same, as a box around the model centre (the holder origin) */
     let model = null;
     let feeder = null; /* { items: [{ obj, base, off, box }], open } the only pieces that separate */
+    let focus = new Vector3(); /* centre of the PCB, in holder space */
+    let cover = null; /* { mat, meshes, shadow } Tapa_HW-1 alone, own material so it can fade */
     let pieces = []; /* per note 0-4: { mat, base, hi, t } highlight state */
     let w = 1;
     let h = 1; /* backdrop (canvas) size */
@@ -724,7 +763,12 @@ export default function HardwareModel({ trackRef, boxRef, bgRef, reduced, onRead
       raf = 0;
       if (dead || !model) return;
       const narrow = isNarrow();
-      const p = reduced ? 0.12 : progress();
+      /* raw track progress -> path progress with the focus stretch removed; k = focus amount (0 outside, no motion when reduced) */
+      const u = reduced ? 0.12 : progress() * (1 + HOLD_Q);
+      const hf = (u - HOLD_AT) / HOLD_Q;
+      const inHold = !reduced && hf > 0 && hf < 1;
+      const p = reduced ? 0.12 : u < HOLD_AT ? u : inHold ? HOLD_AT : u - HOLD_Q;
+      const k = inHold ? smooth(0, 0.3, hf) * (1 - smooth(0.7, 1, hf)) : 0;
       /* camera: free (drag to rotate) at both ends of the scroll, otherwise eased back onto its path */
       const now = performance.now();
       const dt = Math.min(0.1, (now - last) / 1000);
@@ -744,7 +788,7 @@ export default function HardwareModel({ trackRef, boxRef, bgRef, reduced, onRead
         camera.updateProjectionMatrix();
       }
       const tilt = reduced ? 0 : tiltAt(p);
-      home.phi = Math.PI / 2 + tilt;
+      home.phi = Math.PI / 2 + tilt - HOLD_ELEV * k;
       let moving = false;
       if (free) {
         moving = controls.update();
@@ -789,21 +833,25 @@ export default function HardwareModel({ trackRef, boxRef, bgRef, reduced, onRead
       const grow = reduced ? 1 : smooth(ASSEMBLE[0], ASSEMBLE[1], p) - smooth(JOIN[0], JOIN[1], p);
       /* reduced motion: centred and sized for the exploded box, so tapping a feeder never pushes it out of frame (BUG-170) */
       const s = reduced ? Math.min((w * (narrow ? 0.9 : 0.6)) / size.x, (hb * 0.9) / size.y, fitNarrow()) : lerp(sMin, sMax, grow);
-      holder.scale.setScalar(s);
-      holder.position.x = reduced || narrow ? 0 : w * (SHOW_X - 0.5) * grow;
+      const sf = s * lerp(1, narrow ? HOLD_ZOOM_NARROW : HOLD_ZOOM, k); /* focus: bigger, with the top interior brought to where the hut centre was */
+      holder.scale.setScalar(sf);
+      holder.position.x = (reduced || narrow ? 0 : w * (SHOW_X - 0.5) * grow) - focus.x * sf * k;
+      const el = HOLD_ELEV * k; /* screen height of the focus under the raised camera */
+      holder.position.y = -(focus.y * Math.cos(el) - focus.z * Math.sin(el)) * sf * k;
       /* the forest follows the zoom and drifts with the scroll (static version: neither) */
       const fz = reduced ? 1 : lerp(0.96, 1.1, grow);
       forest.scale.setScalar(fz);
       forest.position.y = yC * (1 - fz); /* zoom about the stage centre, so the floor never climbs into the frame */
       forest.rotation.y = reduced ? 0 : (p - 0.5) * 0.1;
       camera.updateMatrixWorld();
-      fgDap.value.set(holder.position.x, holder.position.y, holder.position.z, 3.2 / (s * size.x));
+      fgDap.value.set(holder.position.x, holder.position.y, holder.position.z, 3.2 / (sf * size.x));
       /* active note: by scroll, or the dot the user tapped on mobile */
       let act = -1;
       if (!reduced) {
         for (let i = 0; i < LEAD; i++) if (p >= start(i) && p < start(i) + STEP) act = i;
         if (act < 0) for (let j = 3; j >= 0; j--) if (p >= lateAt(j)) { act = LEAD + j; break; }
       }
+      if (inHold) act = -1; /* nothing highlighted during the focus */
       const sel = narrow && pickRef.current !== null ? pickRef.current : act;
       const ek = reduced ? 1 : 1 - Math.exp(-EASE_RATE * dt);
       let animating = false;
@@ -813,6 +861,20 @@ export default function HardwareModel({ trackRef, boxRef, bgRef, reduced, onRead
         animating = true;
         return v + d * ek;
       };
+      if (cover) {
+        /* only the cover (own material clone, same tint as the roof piece); restored exactly once k is 0 */
+        /* two independent fades, the lower opacity wins: the focus stretch (k) and the initial free rotation (see-through lid) */
+        cover.free = ease(cover.free ?? 0, reduced || (scrolledVh >= TITLE_OUT && p <= 0) ? 1 : 0);
+        const o = Math.min(lerp(1, HOLD_OPACITY, k), lerp(1, HOLD_OPACITY, cover.free));
+        cover.mat.color.copy(pieces[0].mat.color);
+        cover.mat.opacity = o;
+        if (cover.mat.transparent !== o < 1) {
+          cover.mat.transparent = o < 1;
+          cover.mat.needsUpdate = true; /* the OPAQUE shader define depends on it */
+        }
+        cover.mat.depthWrite = o >= 1;
+        for (const m of cover.meshes) m.castShadow = cover.shadow.get(m) && o >= 1; /* a see-through lid must not shade what is under it */
+      }
       pieces.forEach((pc, i) => {
         pc.hi = reduced ? 0 : ease(pc.hi, sel === i ? 1 : 0);
         pc.mat.color.copy(pc.base).lerp(hiColor, pc.hi);
@@ -834,12 +896,10 @@ export default function HardwareModel({ trackRef, boxRef, bgRef, reduced, onRead
       }
       for (const d of doors) {
         d.t = ease(d.t, want(d.key));
-        d.obj.quaternion.copy(d.q0).multiply(qTmp.setFromAxisAngle(X_AXIS, DOOR_OPEN * d.t));
-        /* the hinge barrel stays where it is */
-        d.obj.position.copy(d.p0).add(vA.copy(d.pivot).applyQuaternion(d.q0)).sub(vB.copy(d.pivot).applyQuaternion(d.obj.quaternion));
+        poseDoor(d, d.t);
       }
       /* the shadow frustum follows the (scaled) model so the map stays sharp */
-      const R = Math.hypot(extent.x, extent.y, extent.z) * s * 0.6;
+      const R = Math.hypot(extent.x, extent.y, extent.z) * sf * 0.6;
       key.position.copy(keyDir).multiplyScalar(R * 2);
       const sc = key.shadow.camera;
       sc.left = -R; sc.right = R; sc.top = R; sc.bottom = -R; sc.near = R * 0.1; sc.far = R * 4;
@@ -1066,8 +1126,6 @@ export default function HardwareModel({ trackRef, boxRef, bgRef, reduced, onRead
     const pbr = (kind, rx, ry) => ({ map: tex(kind, "color", rx, ry), normalMap: tex(kind, "normal", rx, ry), roughnessMap: tex(kind, "roughness", rx, ry) });
     const fgDap = { value: new Vector4(0, 0, 0, 1) }; /* light mask on the hut and its trunk: moves and scales with them */
     const bgDap = { value: new Vector4(0, 0, 0, 1) }; /* light mask on the forest */
-    const X_AXIS = new Vector3(1, 0, 0);
-    const qTmp = new Quaternion();
     const vA = new Vector3();
     const vB = new Vector3();
 
@@ -1461,7 +1519,7 @@ void main() {`).replace(
         /* Of the two doors, the one with the higher box is the top lid. */
         const find = (name) => model.getObjectByName(name);
         const boxOf = (o) => new Box3().setFromObject(o);
-        const [d1, d2] = [find("Puerta_1-1"), find("Puerta_2-1")];
+        const [d1, d2] = [find("Sólido373-1"), find("Sólido528-1")];
         if (!d1 || !d2) {
           holder.remove(model);
           model = null;
@@ -1472,15 +1530,15 @@ void main() {`).replace(
         const [top, under] = boxOf(d1).max.y >= boxOf(d2).max.y ? [d1, d2] : [d2, d1];
         let mainBody = null;
         model.traverse((o) => {
-          if (!mainBody && o.name.startsWith("main_body")) mainBody = o;
+          if (!mainBody && o.name === "Sólido281-1") mainBody = o;
         });
-        /* The roof is the two "Refrentado" nodes (thin plate + cover), highlighted together as one lid. */
+        /* The roof is the two ROOF_NODES (thin plate + cover), highlighted together as one lid. */
         const roof = [];
         model.traverse((o) => {
-          if (o.name.startsWith("Refrentado")) roof.push(o);
+          if (ROOF_NODES.includes(o.name)) roof.push(o);
         });
-        const feeders = [find("Comedero_1-1"), find("Comedero_2-1")];
-        const battery = find("Slot_bateria-1");
+        const feeders = [find("Sólido517-1"), find("Sólido361-1")];
+        const battery = find("Sólido360-1");
         if (!top || !under || !feeders[0] || !feeders[1] || !battery) {
           holder.remove(model);
           model = null;
@@ -1489,8 +1547,13 @@ void main() {`).replace(
           return;
         }
         /* Simulated feeder mix (sunflower, grains, small seeds), child of each compartment so it follows the explode. */
-        const tones = ["--sand", "--linen", "--ink", "--forest", "--ivory"].map(token);
+        /* each feeder has its own palette: light and warm in the first, dark and earthy in the second */
+        const FEED_TONES = [
+          ["--sand", "--linen", "--ivory", "--ochre", "--sun"],
+          ["--ink", "--forest", "--holm", "--bark", "--olive"],
+        ];
         feeders.forEach((fd, fi) => {
+          const tones = FEED_TONES[fi].map(token);
           const rnd = rng(1234 + fi);
           const wb = boxOf(fd);
           const c = wb.getCenter(new Vector3());
@@ -1654,11 +1717,9 @@ void main() {`).replace(
            so both are flaps that swing up and inwards around that horizontal axis. */
         const byX = [d1, d2].sort((a, b) => boxOf(a).getCenter(vA).x - boxOf(b).getCenter(vB).x);
         doors = byX.map((obj, i) => {
-          const gm = obj.isMesh ? obj : obj.children.find((c) => c.isMesh);
-          gm.geometry.computeBoundingBox();
-          const gb = gm.geometry.boundingBox;
-          const pivot = new Vector3(0, gb.max.y - HINGE_R, gb.max.z - HINGE_R).multiply(obj.scale);
-          return { key: i ? "doorR" : "doorL", obj, p0: obj.position.clone(), q0: obj.quaternion.clone(), pivot, t: 0 };
+          const d = makeDoor(obj, i ? "doorR" : "doorL");
+          poseDoor(d, 0); /* rest pose: closed */
+          return d;
         });
         pickMap = new Map([...doors.map((d) => [d.obj, d.key]), ...feeders.map((f) => [f, "feeders"])]);
 
@@ -1674,6 +1735,17 @@ void main() {`).replace(
           }
           return { mat, base: mat.color.clone(), hi: 0, objs };
         });
+        /* Focus stretch: Tapa_HW-1 gets its own material (the roof piece shares one with the plate that stays solid). */
+        const lid = find("Tapa_HW-1");
+        const pcb = model.children.length ? (() => { let f = null; model.traverse((o) => { if (!f && o.name.startsWith("caseta_inteligente-pcb")) f = o; }); return f; })() : null;
+        if (lid && pcb) {
+          focus = boxOf(pcb).getCenter(new Vector3());
+          const mat = dappled(woodMat.clone(), fgDap, 0.5, "std");
+          woodMats.push(mat);
+          const meshes = [];
+          lid.traverse((m) => { if (m instanceof Mesh && m.name !== "seeds") { m.material = mat; meshes.push(m); } });
+          cover = { mat, meshes, shadow: new Map(meshes.map((m) => [m, m.castShadow])) };
+        }
         onReady();
         request();
       },
